@@ -14,22 +14,28 @@ import (
 )
 
 type ChordConfig struct {
-	Address                  string
-	ID                       string
+	BindAddress              string
+	BindPort                 string
 	JoinAddress              string
+	JoinPort                 string
 	StabilizeInterval        time.Duration
 	FixFingersInterval       time.Duration
 	CheckPredecessorInterval time.Duration
 	SuccessorCount           int
+	ID                       string
 	RPCTimeout               time.Duration
 }
 
-func defaultConfig(address string) ChordConfig {
+func defaultConfig(address, port string) ChordConfig {
 	return ChordConfig{
-		Address: address, StabilizeInterval: time.Second,
+		BindAddress:              address,
+		BindPort:                 port,
+		StabilizeInterval:        time.Second,
 		FixFingersInterval:       300 * time.Millisecond,
-		CheckPredecessorInterval: time.Second, SuccessorCount: 4,
-		RPCTimeout: time.Second, ID: address,
+		CheckPredecessorInterval: time.Second,
+		SuccessorCount:           4,
+		ID:                       net.JoinHostPort(address, port),
+		RPCTimeout:               time.Second,
 	}
 }
 
@@ -50,14 +56,19 @@ func validateAddress(address string) error {
 }
 
 func (config ChordConfig) Validate() error {
-	if err := validateAddress(config.Address); err != nil {
+	if err := validateAddress(net.JoinHostPort(config.BindAddress, config.BindPort)); err != nil {
 		return err
 	}
+	if (config.JoinAddress == "") != (config.JoinPort == "") {
+		return errors.New("join address and port must be specified together")
+	}
 	if config.JoinAddress != "" {
-		if err := validateAddress(config.JoinAddress); err != nil {
+		if err := validateAddress(net.JoinHostPort(config.JoinAddress, config.JoinPort)); err != nil {
 			return fmt.Errorf("join address: %w", err)
 		}
-		if config.JoinAddress == config.Address {
+		bindPort, _ := strconv.Atoi(config.BindPort)
+		joinPort, _ := strconv.Atoi(config.JoinPort)
+		if net.ParseIP(config.JoinAddress).Equal(net.ParseIP(config.BindAddress)) && joinPort == bindPort {
 			return fmt.Errorf("cannot join your own address")
 		}
 	}
@@ -133,14 +144,15 @@ func ParseConfig(args []string, stderr io.Writer) (ChordConfig, error) {
 			return ChordConfig{}, errors.New("maintenance intervals must be in [1,60000] milliseconds")
 		}
 	}
-	config := defaultConfig(net.JoinHostPort(*address, strconv.Itoa(*port)))
+	config := defaultConfig(*address, strconv.Itoa(*port))
 	config.StabilizeInterval = time.Duration(*stabilize) * time.Millisecond
 	config.FixFingersInterval = time.Duration(*fixFingers) * time.Millisecond
 	config.CheckPredecessorInterval = time.Duration(*checkPredecessor) * time.Millisecond
 	config.SuccessorCount = *successors
 	if provided["ja"] {
-		config.JoinAddress = net.JoinHostPort(*joinAddress, strconv.Itoa(*joinPort))
-		if err := validateAddress(config.JoinAddress); err != nil {
+		config.JoinAddress = *joinAddress
+		config.JoinPort = strconv.Itoa(*joinPort)
+		if err := validateAddress(net.JoinHostPort(config.JoinAddress, config.JoinPort)); err != nil {
 			return config, err
 		}
 	}
