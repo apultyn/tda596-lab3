@@ -1,7 +1,9 @@
 package chord
 
 import (
+	"fmt"
 	"io"
+	"os"
 )
 
 func Run(args []string, stderr io.Writer) error {
@@ -16,11 +18,22 @@ func Run(args []string, stderr io.Writer) error {
 
 	if chordConfig.JoinAddress == "" {
 		// new chord
-		node, err := Create(chordConfig)
+		node, err := CreateChord(&chordConfig)
 		if err != nil {
 			return err
 		}
-		node.Listen(chordConfig.BindAddress, chordConfig.BindPort)
+
+		go node.HandleStabilize()
+		go node.HandleFixFingers()
+		go node.HandleCheckPredecessor()
+
+		go func() {
+			if err := handleCommands(os.Stdin); err != nil {
+				fmt.Fprintln(stderr, err)
+			}
+		}()
+
+		return node.Listen(chordConfig.BindAddress, chordConfig.BindPort)
 	}
 
 	return nil

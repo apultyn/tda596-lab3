@@ -27,6 +27,7 @@ type ChordConfig struct {
 }
 
 func defaultConfig(address, port string) ChordConfig {
+	sum := sha1.Sum([]byte(net.JoinHostPort(address, port)))
 	return ChordConfig{
 		BindAddress:              address,
 		BindPort:                 port,
@@ -34,7 +35,7 @@ func defaultConfig(address, port string) ChordConfig {
 		FixFingersInterval:       300 * time.Millisecond,
 		CheckPredecessorInterval: time.Second,
 		SuccessorCount:           4,
-		ID:                       net.JoinHostPort(address, port),
+		ID:                       string(sum[:]),
 		RPCTimeout:               time.Second,
 	}
 }

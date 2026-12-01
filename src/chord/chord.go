@@ -4,24 +4,34 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
+	"net/rpc"
 	"strings"
+	"sync"
 )
+
+const FINGER_TABLE_SIZE = 161 // since sha1 returns 160 bit value, and we want to index from 1
+
+type ID *big.Int
 
 // Information needed to indentify and contact a Chord node
 type NodeRef struct {
 	// Concatenation of ip and port: "<IP>:<Port>"
 	Address string
-	ID      *big.Int
+	ID      ID
 }
 
 // The state of a Chord node
+
 type Node struct {
-	SelfRef     NodeRef
-	Successors  []NodeRef
+	SelfRef     *NodeRef
+	Successors  []*NodeRef
 	Predecessor *NodeRef
-	FingerTable []NodeRef
+	FingerTable []*NodeRef
+	Config      *ChordConfig
+	mu          sync.Mutex
 
 	Files map[string]string
 }
@@ -36,6 +46,11 @@ const (
 )
 
 func (node *Node) Listen(address string, port string) error {
+	server := rpc.NewServer()
+	if err := server.RegisterName("Chord", &ChordRPC{node: node}); err != nil {
+		return fmt.Errorf("register Chord RPC: %w", err)
+	}
+
 	listener, err := net.Listen("tcp", net.JoinHostPort(address, port))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -51,15 +66,12 @@ func (node *Node) Listen(address string, port string) error {
 			return err
 		}
 
-		go handle(conn)
+		go server.ServeConn(conn)
 	}
-
 }
 
-func handle(conn net.Conn) error {
-	defer conn.Close()
-
-	scanner := bufio.NewScanner(conn)
+func handleCommands(input io.Reader) error {
+	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
 		cmd, arg, err := parseCommand(scanner.Text())
 		if err != nil {
@@ -113,16 +125,29 @@ func parseCommand(line string) (Command, string, error) {
 	return cmd, arg, nil
 }
 
-func call(address string, method string, request interface{}, reply interface{}) error {
-	return nil
+func CreateChord(config *ChordConfig) (*Node, error) {
+	// TODO: maybe it should point to itself?
+	node := initNode(config)
+	for i := range FINGER_TABLE_SIZE {
+		node.Successors[i+1] = node.SelfRef
+	}
+
+	return node, nil
 }
 
-func Create(config ChordConfig) (*Node, error) {
-	return &Node{}, nil
+func JoinChord(config *ChordConfig) (*Node, error) {
+	node := initNode(config)
+
+	return node, nil
 }
 
-func Join(config ChordConfig) (*Node, error) {
-	return &Node{}, nil
+func initNode(config *ChordConfig) *Node {
+	return &Node{
+		SelfRef:     &NodeRef{Address: net.JoinHostPort(config.BindAddress, config.BindPort), ID: new(big.Int).SetBytes([]byte(config.ID))},
+		Successors:  make([]*NodeRef, config.SuccessorCount),
+		FingerTable: make([]*NodeRef, FINGER_TABLE_SIZE),
+		Config:      config,
+	}
 }
 
 func handleLookupCmd(path string) error { return nil }
@@ -130,3 +155,19 @@ func handleLookupCmd(path string) error { return nil }
 func handleStoreFileCmd(path string) error { return nil }
 
 func handlePrintStateCmd() error { return nil }
+
+func (node *Node) findSuccessor(id ID) (*Node, error) {
+	return &Node{}, nil
+}
+
+func (node *Node) initSuccessorList() error { return nil }
+
+func (node *Node) initFingerTable() error { return nil }
+
+func (node *Node) HandleStabilize() error { return nil }
+
+func (node *Node) HandleFixFingers() error { return nil }
+
+func (node *Node) HandleCheckPredecessor() error { return nil }
+
+func (node *Node) handleNotify(targetNode *Node) error { return nil }
