@@ -13,8 +13,10 @@ import (
 )
 
 const FINGER_TABLE_SIZE = 161 // since sha1 returns 160 bit value, and we want to index from 1
+const RING_SIZE_EXPONENT = 160
+const SEARCH_MAX_STEPS = 1000
 
-type ID *big.Int
+type ID = *big.Int
 
 // Information needed to indentify and contact a Chord node
 type NodeRef struct {
@@ -128,8 +130,12 @@ func parseCommand(line string) (Command, string, error) {
 func CreateChord(config *ChordConfig) (*Node, error) {
 	// TODO: maybe it should point to itself?
 	node := initNode(config)
+	for i := range config.SuccessorCount {
+		node.Successors[i] = node.SelfRef
+	}
+
 	for i := range FINGER_TABLE_SIZE {
-		node.Successors[i+1] = node.SelfRef
+		node.FingerTable[i+1] = node.SelfRef
 	}
 
 	return node, nil
@@ -156,13 +162,50 @@ func handleStoreFileCmd(path string) error { return nil }
 
 func handlePrintStateCmd() error { return nil }
 
-func (node *Node) findSuccessor(id ID) (*Node, error) {
-	return &Node{}, nil
+func (node *Node) findSuccessor(id ID) (bool, *NodeRef) {
+	successor := node.Successors[0]
+
+	if checkIfInRange(id, node.SelfRef.ID, successor.ID) {
+		return true, successor
+	} else {
+		return false, node.closestPrecedingNode(id)
+	}
 }
 
-func (node *Node) initSuccessorList() error { return nil }
+func (node *Node) closestPrecedingNode(id ID) *NodeRef {
+	for i := FINGER_TABLE_SIZE - 1; i > 0; i-- {
+		fingerCandidate := node.FingerTable[i]
+		if checkIfInRange(id, node.SelfRef.ID, fingerCandidate.ID) {
+			return fingerCandidate
+		}
+	}
+	return node.Successors[0]
+}
 
-func (node *Node) initFingerTable() error { return nil }
+func (node *Node) find(id ID, start *NodeRef) (*NodeRef, error) {
+	found, nextNode := false, start
+
+	for i := 0; !found && i < SEARCH_MAX_STEPS; i++ {
+		found, nextNode = false, nil // TODO, call next node (nextNode.findSuccessor(id))
+	}
+
+	if found {
+		return nextNode, nil
+	} else {
+		return nil, errors.New("Successor not found")
+	}
+}
+
+// checkIfInRange reports whether id is in (startID, endID] on the ring.
+func checkIfInRange(id, startID, endID ID) bool {
+	afterStart := id.Cmp(startID) > 0
+	atOrBeforeEnd := id.Cmp(endID) <= 0
+	if startID.Cmp(endID) < 0 {
+		return afterStart && atOrBeforeEnd
+	}
+	// Equal endpoints cover one full turn around the ring.
+	return afterStart || atOrBeforeEnd
+}
 
 func (node *Node) HandleStabilize() error { return nil }
 
