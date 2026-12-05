@@ -12,6 +12,11 @@ type ChordRPC struct {
 	node *Node
 }
 
+// NewChordRPC returns the RPC service for node.
+func NewChordRPC(node *Node) *ChordRPC {
+	return &ChordRPC{node: node}
+}
+
 type EmptyRequest struct{}
 
 type PredecessorReply struct {

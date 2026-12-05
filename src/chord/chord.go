@@ -65,7 +65,7 @@ const (
 
 func (node *Node) Listen(address string, port string) error {
 	server := rpc.NewServer()
-	if err := server.RegisterName("Chord", &ChordRPC{node: node}); err != nil {
+	if err := server.RegisterName("Chord", NewChordRPC(node)); err != nil {
 		return fmt.Errorf("register Chord RPC: %w", err)
 	}
 
