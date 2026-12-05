@@ -16,25 +16,25 @@ func Run(args []string, stderr io.Writer) error {
 		return err
 	}
 
+	var node *Node
 	if chordConfig.JoinAddress == "" {
-		// new chord
-		node, err := CreateChord(&chordConfig)
-		if err != nil {
-			return err
-		}
-
-		go node.HandleStabilize()
-		go node.HandleFixFingers()
-		go node.HandleCheckPredecessor()
-
-		go func() {
-			if err := handleCommands(os.Stdin); err != nil {
-				fmt.Fprintln(stderr, err)
-			}
-		}()
-
-		return node.Listen(chordConfig.BindAddress, chordConfig.BindPort)
+		node, err = CreateChord(&chordConfig)
+	} else {
+		node, err = JoinChord(&chordConfig)
+	}
+	if err != nil {
+		return err
 	}
 
-	return nil
+	go node.HandleStabilize()
+	go node.HandleFixFingers()
+	go node.HandleCheckPredecessor()
+
+	go func() {
+		if err := handleCommands(os.Stdin); err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+	}()
+
+	return node.Listen(chordConfig.BindAddress, chordConfig.BindPort)
 }

@@ -18,11 +18,27 @@ const SEARCH_MAX_STEPS = 1000
 
 type ID = *big.Int
 
-// Information needed to indentify and contact a Chord node
+// NodeRef identifies a Chord node and tells peers how to contact it.
 type NodeRef struct {
 	// Concatenation of ip and port: "<IP>:<Port>"
 	Address string
-	ID      ID
+	// ID is read-only while this reference is stored in a routing table.
+	ID ID
+}
+
+func (ref *NodeRef) isComplete() bool {
+	return ref != nil && ref.Address != "" && ref.ID != nil
+}
+
+func (ref *NodeRef) clone() *NodeRef {
+	if ref == nil {
+		return nil
+	}
+	snapshot := *ref
+	if ref.ID != nil {
+		snapshot.ID = new(big.Int).Set(ref.ID)
+	}
+	return &snapshot
 }
 
 // The state of a Chord node
@@ -128,13 +144,12 @@ func parseCommand(line string) (Command, string, error) {
 }
 
 func CreateChord(config *ChordConfig) (*Node, error) {
-	// TODO: maybe it should point to itself?
 	node := initNode(config)
 	for i := range config.SuccessorCount {
 		node.Successors[i] = node.SelfRef
 	}
 
-	for i := range FINGER_TABLE_SIZE {
+	for i := range FINGER_TABLE_SIZE - 1 {
 		node.FingerTable[i+1] = node.SelfRef
 	}
 
@@ -142,8 +157,16 @@ func CreateChord(config *ChordConfig) (*Node, error) {
 }
 
 func JoinChord(config *ChordConfig) (*Node, error) {
+	if config.SuccessorCount < 1 {
+		return nil, errors.New("joining requires at least one successor slot")
+	}
 	node := initNode(config)
-
+	address := net.JoinHostPort(config.JoinAddress, config.JoinPort)
+	successor, err := node.find(node.SelfRef.ID, address)
+	if err != nil {
+		return nil, fmt.Errorf("join Chord: %w", err)
+	}
+	node.Successors[0] = successor
 	return node, nil
 }
 
@@ -162,38 +185,55 @@ func handleStoreFileCmd(path string) error { return nil }
 
 func handlePrintStateCmd() error { return nil }
 
-func (node *Node) findSuccessor(id ID) (bool, *NodeRef) {
+func (node *Node) FindSuccessor(id ID) (bool, *NodeRef) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if id == nil || !node.SelfRef.isComplete() || len(node.Successors) == 0 {
+		return false, nil
+	}
 	successor := node.Successors[0]
+	if !successor.isComplete() {
+		return false, nil
+	}
 
 	if checkIfInRange(id, node.SelfRef.ID, successor.ID) {
-		return true, successor
-	} else {
-		return false, node.closestPrecedingNode(id)
+		return true, successor.clone()
 	}
+	return false, node.closestPrecedingNode(id).clone()
 }
 
 func (node *Node) closestPrecedingNode(id ID) *NodeRef {
-	for i := FINGER_TABLE_SIZE - 1; i > 0; i-- {
-		fingerCandidate := node.FingerTable[i]
-		if checkIfInRange(id, node.SelfRef.ID, fingerCandidate.ID) {
-			return fingerCandidate
+	selfID := node.SelfRef.ID
+	for i := len(node.FingerTable) - 1; i > 0; i-- {
+		finger := node.FingerTable[i]
+		if finger.isComplete() && finger.ID.Cmp(selfID) != 0 && finger.ID.Cmp(id) != 0 &&
+			checkIfInRange(finger.ID, selfID, id) {
+			return finger
 		}
 	}
 	return node.Successors[0]
 }
 
-func (node *Node) find(id ID, start *NodeRef) (*NodeRef, error) {
-	found, nextNode := false, start
-
-	for i := 0; !found && i < SEARCH_MAX_STEPS; i++ {
-		found, nextNode = false, nil // TODO, call next node (nextNode.findSuccessor(id))
+func (node *Node) find(id ID, address string) (*NodeRef, error) {
+	if id == nil {
+		return nil, errors.New("find successor requires an ID")
 	}
-
-	if found {
-		return nextNode, nil
-	} else {
-		return nil, errors.New("Successor not found")
+	request := FindSuccessorRequest{ID: id}
+	for range SEARCH_MAX_STEPS {
+		var reply FindSuccessorResponse
+		if err := node.call(address, "Chord.FindSuccessor", request, &reply); err != nil {
+			return nil, fmt.Errorf("find successor via %s: %w", address, err)
+		}
+		if !reply.NextNode.isComplete() {
+			return nil, fmt.Errorf("find successor via %s: incomplete node reference", address)
+		}
+		if reply.Found {
+			return reply.NextNode, nil
+		}
+		address = reply.NextNode.Address
 	}
+	return nil, fmt.Errorf("successor lookup exceeded %d steps", SEARCH_MAX_STEPS)
 }
 
 // checkIfInRange reports whether id is in (startID, endID] on the ring.
