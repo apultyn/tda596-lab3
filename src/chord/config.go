@@ -122,7 +122,7 @@ func ParseConfig(args []string, stderr io.Writer) (ChordConfig, error) {
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: chord -a IP -p PORT [--ja IP --jp PORT] [options]")
 		flags.PrintDefaults()
-		fmt.Fprintln(stderr, "Commands on stdin: Lookup <filename>, StoreFile <path>, PrintState")
+		fmt.Fprintln(stderr, "Commands on stdin: Lookup <filename>, StoreFile <path>, PrintState, Exit")
 	}
 	if err := flags.Parse(args); err != nil {
 		return ChordConfig{}, err

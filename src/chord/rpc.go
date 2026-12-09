@@ -19,6 +19,8 @@ func NewChordRPC(node *Node) *ChordRPC {
 
 type EmptyRequest struct{}
 
+type EmptyResponse struct{}
+
 type GetPredecessorResponse struct {
 	Predecessor *NodeRef
 }
@@ -45,8 +47,7 @@ type NotifyResponse struct {
 }
 
 func (service *ChordRPC) Notify(req NotifyRequest, _ *NotifyResponse) error {
-	service.node.HandleNotify(&req.Candidate)
-	return nil
+	return service.node.HandleNotify(&req.Candidate)
 }
 
 func (service *ChordRPC) FindSuccessor(

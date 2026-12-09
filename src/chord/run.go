@@ -3,6 +3,7 @@ package chord
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"time"
 )
@@ -26,6 +27,12 @@ func Run(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	listener, err := net.Listen("tcp", node.SelfRef.Address)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer listener.Close()
 
 	done := make(chan struct{})
 	defer close(done)
@@ -56,10 +63,14 @@ func Run(args []string, stderr io.Writer) error {
 		}
 	}()
 	go func() {
-		if err := handleCommands(os.Stdin); err != nil {
+		exit, err := node.handleCommands(os.Stdin, os.Stdout)
+		if err != nil {
 			fmt.Fprintln(stderr, err)
+		}
+		if exit {
+			listener.Close()
 		}
 	}()
 
-	return node.Listen(chordConfig.BindAddress, chordConfig.BindPort)
+	return node.serve(listener)
 }

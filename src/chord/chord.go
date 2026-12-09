@@ -1,14 +1,12 @@
 package chord
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/rpc"
-	"strings"
+	"path/filepath"
 	"sync"
 )
 
@@ -52,29 +50,24 @@ type Node struct {
 	Config      *ChordConfig
 	mu          sync.Mutex
 
-	Files map[string]string
+	fileMu  sync.Mutex
+	fileDir string
 }
 
-type Command string
-
-const (
-	LookupCmd     Command = "Lookup"
-	StoreFileCmd  Command = "StoreFile"
-	PrintStateCmd Command = "PrintState"
-	ExitCmd       Command = "Exit"
-)
-
 func (node *Node) Listen(address string, port string) error {
-	server := rpc.NewServer()
-	if err := server.RegisterName("Chord", NewChordRPC(node)); err != nil {
-		return fmt.Errorf("register Chord RPC: %w", err)
-	}
-
 	listener, err := net.Listen("tcp", net.JoinHostPort(address, port))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer listener.Close()
+	return node.serve(listener)
+}
+
+func (node *Node) serve(listener net.Listener) error {
+	server := rpc.NewServer()
+	if err := server.RegisterName("Chord", NewChordRPC(node)); err != nil {
+		return fmt.Errorf("register Chord RPC: %w", err)
+	}
 
 	for {
 		conn, err := listener.Accept()
@@ -87,61 +80,6 @@ func (node *Node) Listen(address string, port string) error {
 
 		go server.ServeConn(conn)
 	}
-}
-
-func handleCommands(input io.Reader) error {
-	scanner := bufio.NewScanner(input)
-	for scanner.Scan() {
-		cmd, arg, err := parseCommand(scanner.Text())
-		if err != nil {
-			return fmt.Errorf("parse command: %w", err)
-		}
-		if cmd == "" {
-			continue
-		}
-		switch cmd {
-		case ExitCmd:
-			return nil
-		case LookupCmd:
-			err = handleLookupCmd(arg)
-		case StoreFileCmd:
-			err = handleStoreFileCmd(arg)
-		case PrintStateCmd:
-			err = handlePrintStateCmd()
-		}
-
-		if err != nil {
-			return fmt.Errorf("command error: %w", err)
-		}
-
-	}
-	return scanner.Err()
-}
-
-func parseCommand(line string) (Command, string, error) {
-	line = strings.TrimSpace(line)
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return "", "", nil
-	}
-
-	cmd := Command(fields[0])
-	arg := strings.TrimSpace(line[len(fields[0]):])
-
-	switch cmd {
-	case LookupCmd, StoreFileCmd:
-		if arg == "" {
-			return "", "", fmt.Errorf("%s requires a filename or path", cmd)
-		}
-	case PrintStateCmd, ExitCmd:
-		if arg != "" {
-			return "", "", fmt.Errorf("%s takes no arguments", cmd)
-		}
-	default:
-		return "", "", fmt.Errorf("unknown command %q", cmd)
-	}
-
-	return cmd, arg, nil
 }
 
 func CreateChord(config *ChordConfig) (*Node, error) {
@@ -167,31 +105,33 @@ func JoinChord(config *ChordConfig) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("join Chord: %w", err)
 	}
+	if successor.ID.Cmp(node.SelfRef.ID) == 0 {
+		return nil, fmt.Errorf("join Chord: identifier %040x already belongs to %s", successor.ID, successor.Address)
+	}
 	node.Successors[0] = successor
 	return node, nil
 }
 
 func initNode(config *ChordConfig) *Node {
+	id := new(big.Int).SetBytes([]byte(config.ID))
 	return &Node{
-		SelfRef:     &NodeRef{Address: net.JoinHostPort(config.BindAddress, config.BindPort), ID: new(big.Int).SetBytes([]byte(config.ID))},
+		SelfRef:     &NodeRef{Address: net.JoinHostPort(config.BindAddress, config.BindPort), ID: id},
 		Successors:  make([]*NodeRef, config.SuccessorCount),
 		FingerTable: make([]*NodeRef, FINGER_TABLE_SIZE),
 		Config:      config,
+		fileDir:     filepath.Join("chord-data", fmt.Sprintf("%040x", id)),
 	}
-}
-
-func handleLookupCmd(path string) error { return nil }
-
-func handleStoreFileCmd(path string) error { return nil }
-
-func handlePrintStateCmd() error {
-	return nil
 }
 
 func (node *Node) FindSuccessor(id ID) (bool, *NodeRef) {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
+	return node.findSuccessor(id)
+}
+
+// findSuccessor reads the routing tables with node.mu held.
+func (node *Node) findSuccessor(id ID) (bool, *NodeRef) {
 	if id == nil || !node.SelfRef.isComplete() || len(node.Successors) == 0 {
 		return false, nil
 	}
@@ -251,7 +191,9 @@ func checkIfInRange(id, startID, endID ID) bool {
 }
 
 func (node *Node) HandleStabilize() error {
+	node.mu.Lock()
 	successor := node.Successors[0]
+	node.mu.Unlock()
 
 	var getPredRes GetPredecessorResponse
 	if err := node.call(successor.Address, "Chord.GetPredecessor", &EmptyRequest{}, &getPredRes); err != nil {
@@ -260,10 +202,10 @@ func (node *Node) HandleStabilize() error {
 	successorPredecessor := getPredRes.Predecessor
 
 	if successorPredecessor != nil && checkIfInRange(successorPredecessor.ID, node.SelfRef.ID, successor.ID) {
-		for i := len(node.Successors) - 1; i > 0; i-- {
-			node.Successors[i] = node.Successors[i-1]
-		}
+		node.mu.Lock()
+		copy(node.Successors[1:], node.Successors)
 		node.Successors[0] = successorPredecessor
+		node.mu.Unlock()
 		successor = successorPredecessor
 	}
 
@@ -277,6 +219,9 @@ func (node *Node) HandleStabilize() error {
 }
 
 func (node *Node) HandleFixFingers() error {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
 	node.next++
 	if node.next > RING_SIZE_EXPONENT {
 		node.next = 1
@@ -286,7 +231,7 @@ func (node *Node) HandleFixFingers() error {
 	ringSize := new(big.Int).Lsh(big.NewInt(1), RING_SIZE_EXPONENT)
 	target.Mod(target, ringSize)
 
-	found, successor := node.FindSuccessor(target)
+	found, successor := node.findSuccessor(target)
 	if found {
 		node.FingerTable[node.next] = successor
 	}
@@ -294,17 +239,65 @@ func (node *Node) HandleFixFingers() error {
 }
 
 func (node *Node) HandleCheckPredecessor() {
-	if node.Predecessor == nil {
+	node.mu.Lock()
+	predecessor := node.Predecessor
+	node.mu.Unlock()
+	if predecessor == nil {
 		return
 	}
 	var res GetIDResponse
-	if err := node.call(node.Predecessor.Address, "Chord.GetID", EmptyRequest{}, &res); err != nil {
-		node.Predecessor = nil
+	if err := node.call(predecessor.Address, "Chord.GetID", EmptyRequest{}, &res); err != nil {
+		node.fileMu.Lock()
+		defer node.fileMu.Unlock()
+		node.mu.Lock()
+		defer node.mu.Unlock()
+		if node.Predecessor == predecessor {
+			node.Predecessor = nil
+		}
 	}
 }
 
-func (node *Node) HandleNotify(candidate *NodeRef) {
-	if node.Predecessor == nil || checkIfInRange(candidate.ID, node.Predecessor.ID, node.SelfRef.ID) {
-		node.Predecessor = candidate
+func (node *Node) HandleNotify(candidate *NodeRef) error {
+	if !candidate.isComplete() || !node.SelfRef.isComplete() {
+		return errors.New("notify requires complete node references")
 	}
+	isSelf := candidate.ID.Cmp(node.SelfRef.ID) == 0
+	if isSelf && candidate.Address != node.SelfRef.Address {
+		return errors.New("notify candidate has the same identifier as this node")
+	}
+
+	// Serialize file requests with the handoff so writes cannot land on the
+	// old owner between copying the files and publishing the new predecessor.
+	node.fileMu.Lock()
+	defer node.fileMu.Unlock()
+
+	node.mu.Lock()
+	previous := node.Predecessor
+	node.mu.Unlock()
+
+	if previous != nil && (isSelf || !checkIfInRange(candidate.ID, previous.ID, node.SelfRef.ID)) {
+		return nil
+	}
+
+	var transferred []string
+	if !isSelf {
+		start := node.SelfRef.ID
+		if previous != nil {
+			start = previous.ID
+		}
+		var err error
+		transferred, err = node.copyFilesTo(candidate, start)
+		if err != nil {
+			return err
+		}
+	}
+
+	node.mu.Lock()
+	node.Predecessor = candidate.clone()
+	node.mu.Unlock()
+
+	if err := node.removeTransferredFiles(transferred); err != nil {
+		return fmt.Errorf("clean up files transferred to %s: %w", candidate.Address, err)
+	}
+	return nil
 }
