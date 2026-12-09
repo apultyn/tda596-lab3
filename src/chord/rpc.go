@@ -19,7 +19,7 @@ func NewChordRPC(node *Node) *ChordRPC {
 
 type EmptyRequest struct{}
 
-type PredecessorReply struct {
+type GetPredecessorResponse struct {
 	Predecessor *NodeRef
 }
 
@@ -36,20 +36,33 @@ type GetIDResponse struct {
 	ID ID
 }
 
+type NotifyRequest struct {
+	Candidate NodeRef // candidate for a new predecessor
+}
+
+type NotifyResponse struct {
+	Err error
+}
+
+func (service *ChordRPC) Notify(req NotifyRequest, _ *NotifyResponse) error {
+	service.node.HandleNotify(&req.Candidate)
+	return nil
+}
+
 func (service *ChordRPC) FindSuccessor(
-	req FindSuccessorRequest, reply *FindSuccessorResponse,
+	req FindSuccessorRequest, res *FindSuccessorResponse,
 ) error {
 	if req.ID == nil {
 		return errors.New("find successor requires an ID")
 	}
-	reply.Found, reply.NextNode = service.node.FindSuccessor(req.ID)
-	if reply.NextNode == nil {
+	res.Found, res.NextNode = service.node.FindSuccessor(req.ID)
+	if res.NextNode == nil {
 		return errors.New("no successor available")
 	}
 	return nil
 }
 
-func (service *ChordRPC) GetID(_ EmptyRequest, reply *GetIDResponse) error {
+func (service *ChordRPC) GetID(_ EmptyRequest, res *GetIDResponse) error {
 	service.node.mu.Lock()
 	defer service.node.mu.Unlock()
 
@@ -57,19 +70,19 @@ func (service *ChordRPC) GetID(_ EmptyRequest, reply *GetIDResponse) error {
 	if self == nil || self.ID == nil {
 		return errors.New("node ID unavailable")
 	}
-	reply.ID = new(big.Int).Set(self.ID)
+	res.ID = new(big.Int).Set(self.ID)
 	return nil
 }
 
-func (service *ChordRPC) GetPredecessor(_ EmptyRequest, reply *PredecessorReply) error {
+func (service *ChordRPC) GetPredecessor(_ EmptyRequest, res *GetPredecessorResponse) error {
 	service.node.mu.Lock()
 	defer service.node.mu.Unlock()
 
-	reply.Predecessor = service.node.Predecessor.clone()
+	res.Predecessor = service.node.Predecessor.clone()
 	return nil
 }
 
-func (node *Node) call(address string, method string, request interface{}, reply interface{}) error {
+func (node *Node) call(address string, method string, request interface{}, res interface{}) error {
 	deadline := time.Now().Add(node.Config.RPCTimeout)
 	dialer := net.Dialer{Deadline: deadline}
 
@@ -84,5 +97,5 @@ func (node *Node) call(address string, method string, request interface{}, reply
 	if err := conn.SetDeadline(deadline); err != nil {
 		return err
 	}
-	return client.Call(method, request, reply)
+	return client.Call(method, request, res)
 }

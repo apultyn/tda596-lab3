@@ -48,6 +48,7 @@ type Node struct {
 	Successors  []*NodeRef
 	Predecessor *NodeRef
 	FingerTable []*NodeRef
+	next        int
 	Config      *ChordConfig
 	mu          sync.Mutex
 
@@ -183,7 +184,9 @@ func handleLookupCmd(path string) error { return nil }
 
 func handleStoreFileCmd(path string) error { return nil }
 
-func handlePrintStateCmd() error { return nil }
+func handlePrintStateCmd() error {
+	return nil
+}
 
 func (node *Node) FindSuccessor(id ID) (bool, *NodeRef) {
 	node.mu.Lock()
@@ -221,17 +224,17 @@ func (node *Node) find(id ID, address string) (*NodeRef, error) {
 	}
 	request := FindSuccessorRequest{ID: id}
 	for range SEARCH_MAX_STEPS {
-		var reply FindSuccessorResponse
-		if err := node.call(address, "Chord.FindSuccessor", request, &reply); err != nil {
+		var res FindSuccessorResponse
+		if err := node.call(address, "Chord.FindSuccessor", request, &res); err != nil {
 			return nil, fmt.Errorf("find successor via %s: %w", address, err)
 		}
-		if !reply.NextNode.isComplete() {
+		if !res.NextNode.isComplete() {
 			return nil, fmt.Errorf("find successor via %s: incomplete node reference", address)
 		}
-		if reply.Found {
-			return reply.NextNode, nil
+		if res.Found {
+			return res.NextNode, nil
 		}
-		address = reply.NextNode.Address
+		address = res.NextNode.Address
 	}
 	return nil, fmt.Errorf("successor lookup exceeded %d steps", SEARCH_MAX_STEPS)
 }
@@ -247,10 +250,61 @@ func checkIfInRange(id, startID, endID ID) bool {
 	return afterStart || atOrBeforeEnd
 }
 
-func (node *Node) HandleStabilize() error { return nil }
+func (node *Node) HandleStabilize() error {
+	successor := node.Successors[0]
 
-func (node *Node) HandleFixFingers() error { return nil }
+	var getPredRes GetPredecessorResponse
+	if err := node.call(successor.Address, "Chord.GetPredecessor", &EmptyRequest{}, &getPredRes); err != nil {
+		return fmt.Errorf("find predecessor via %s: %w", successor.Address, err)
+	}
+	successorPredecessor := getPredRes.Predecessor
 
-func (node *Node) HandleCheckPredecessor() error { return nil }
+	if successorPredecessor != nil && checkIfInRange(successorPredecessor.ID, node.SelfRef.ID, successor.ID) {
+		for i := len(node.Successors) - 1; i > 0; i-- {
+			node.Successors[i] = node.Successors[i-1]
+		}
+		node.Successors[0] = successorPredecessor
+		successor = successorPredecessor
+	}
 
-func (node *Node) handleNotify(targetNode *Node) error { return nil }
+	req := NotifyRequest{Candidate: *node.SelfRef}
+	var notRes NotifyResponse
+	if err := node.call(successor.Address, "Chord.Notify", req, &notRes); err != nil {
+		return fmt.Errorf("notify via %s: %w", successor.Address, err)
+	}
+
+	return nil
+}
+
+func (node *Node) HandleFixFingers() error {
+	node.next++
+	if node.next > RING_SIZE_EXPONENT {
+		node.next = 1
+	}
+	offset := new(big.Int).Lsh(big.NewInt(1), uint(node.next-1))
+	target := new(big.Int).Add(node.SelfRef.ID, offset)
+	ringSize := new(big.Int).Lsh(big.NewInt(1), RING_SIZE_EXPONENT)
+	target.Mod(target, ringSize)
+
+	found, successor := node.FindSuccessor(target)
+	if found {
+		node.FingerTable[node.next] = successor
+	}
+	return nil
+}
+
+func (node *Node) HandleCheckPredecessor() {
+	if node.Predecessor == nil {
+		return
+	}
+	var res GetIDResponse
+	if err := node.call(node.Predecessor.Address, "Chord.GetID", EmptyRequest{}, &res); err != nil {
+		node.Predecessor = nil
+	}
+}
+
+func (node *Node) HandleNotify(candidate *NodeRef) {
+	if node.Predecessor == nil || checkIfInRange(candidate.ID, node.Predecessor.ID, node.SelfRef.ID) {
+		node.Predecessor = candidate
+	}
+}

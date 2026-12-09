@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
 
 func Run(args []string, stderr io.Writer) error {
@@ -26,10 +27,34 @@ func Run(args []string, stderr io.Writer) error {
 		return err
 	}
 
-	go node.HandleStabilize()
-	go node.HandleFixFingers()
-	go node.HandleCheckPredecessor()
+	done := make(chan struct{})
+	defer close(done)
 
+	go func() {
+		stabilize := time.NewTicker(chordConfig.StabilizeInterval)
+		fixFingers := time.NewTicker(chordConfig.FixFingersInterval)
+		checkPredecessor := time.NewTicker(chordConfig.CheckPredecessorInterval)
+		defer stabilize.Stop()
+		defer fixFingers.Stop()
+		defer checkPredecessor.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-stabilize.C:
+				if err := node.HandleStabilize(); err != nil {
+					fmt.Fprintln(stderr, err)
+				}
+			case <-fixFingers.C:
+				if err := node.HandleFixFingers(); err != nil {
+					fmt.Fprintln(stderr, err)
+				}
+			case <-checkPredecessor.C:
+				node.HandleCheckPredecessor()
+			}
+		}
+	}()
 	go func() {
 		if err := handleCommands(os.Stdin); err != nil {
 			fmt.Fprintln(stderr, err)
