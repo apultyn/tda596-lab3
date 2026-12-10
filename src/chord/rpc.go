@@ -25,6 +25,11 @@ type GetPredecessorResponse struct {
 	Predecessor *NodeRef
 }
 
+type GetNeighborsResponse struct {
+	Predecessor *NodeRef
+	Successors  []*NodeRef
+}
+
 type FindSuccessorRequest struct {
 	ID ID
 }
@@ -80,6 +85,18 @@ func (service *ChordRPC) GetPredecessor(_ EmptyRequest, res *GetPredecessorRespo
 	defer service.node.mu.Unlock()
 
 	res.Predecessor = service.node.Predecessor.clone()
+	return nil
+}
+
+func (service *ChordRPC) GetNeigbors(_ EmptyRequest, res *GetNeighborsResponse) error {
+	service.node.mu.Lock()
+	defer service.node.mu.Unlock()
+
+	res.Predecessor = service.node.Predecessor.clone()
+	res.Successors = make([]*NodeRef, 0, service.node.Config.SuccessorCount)
+	for i := range service.node.Successors {
+		res.Successors = append(res.Successors, service.node.Successors[i].clone())
+	}
 	return nil
 }
 

@@ -190,6 +190,97 @@ func checkIfInRange(id, startID, endID ID) bool {
 	return afterStart || atOrBeforeEnd
 }
 
+func (node *Node) Stabilize() error {
+	succList := make([]*NodeRef, 0, node.Config.SuccessorCount)
+	node.mu.Lock()
+	for i := range node.Successors {
+		succList = append(succList, node.Successors[i].clone())
+	}
+
+	node.mu.Unlock()
+	var liveSuccessor *NodeRef
+	var succPred *NodeRef
+	var remoteSuccList []*NodeRef
+	liveAccess := false
+	change := false
+
+	// loop through successors until first live
+	for i, candidate := range succList {
+		// edge case e.g the initial node
+		if candidate.Address == node.SelfRef.Address {
+			node.mu.Lock()
+			if node.Predecessor.isComplete() {
+				succPred = node.Predecessor.clone()
+			} else {
+				return nil
+			}
+			for i := range node.Successors {
+				remoteSuccList = append(succList, node.Successors[i].clone())
+			}
+			liveSuccessor = candidate.clone()
+			liveAccess = true
+			change = (i == 0)
+			node.mu.Unlock()
+
+			break
+		}
+
+		var e EmptyRequest
+		var neighborResp GetNeighborsResponse
+		// Try to acquire closest successors predecessor and successorlist
+		if err := node.call(candidate.Address, "Chord.GetNeigbors", &e, &neighborResp); err == nil {
+			liveSuccessor = candidate.clone()
+			liveAccess = true
+			change = (i == 0)
+			succPred = neighborResp.Predecessor
+			remoteSuccList = neighborResp.Successors
+
+			break
+		}
+
+	}
+
+	// if all successors failed, revert to self reference
+	if !liveAccess {
+		node.mu.Lock()
+		for i := range node.Config.SuccessorCount {
+			node.Successors[i] = node.SelfRef
+		}
+		for i := range FINGER_TABLE_SIZE - 1 {
+			node.FingerTable[i+1] = node.SelfRef
+		}
+		node.mu.Unlock()
+		return errors.New("All successors failed, set to self reference")
+	}
+
+	// check if Successors own predecessor is a viable successor to the node
+	if succPred.isComplete() && checkIfInRange(succPred.ID, node.SelfRef.ID, liveSuccessor.ID) {
+		var e EmptyRequest
+		var neighborResp GetNeighborsResponse
+		// Try to acquire the new closest successors predecessor and successorlist
+		if err := node.call(succPred.Address, "Chord.GetNeigbors", &e, &neighborResp); err == nil {
+			remoteSuccList = neighborResp.Successors
+			liveSuccessor = succPred
+			succPred = neighborResp.Predecessor
+			change = true
+		}
+	}
+
+	// update successor list
+	if change {
+		node.mu.Lock()
+		copy(node.Successors[1:], remoteSuccList)
+		node.Successors[0] = liveSuccessor
+		node.mu.Unlock()
+	}
+
+	if !succPred.isComplete() || succPred.Address != node.SelfRef.Address {
+		node.HandleNotify(liveSuccessor)
+	}
+
+	return nil
+}
+
 func (node *Node) HandleStabilize() error {
 	node.mu.Lock()
 	successor := node.Successors[0]
